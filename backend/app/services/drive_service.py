@@ -88,7 +88,35 @@ def _log_load_diagnostics(key_path: str, raw: str, info: dict | None, stage: str
     logger.info("drive key diagnostics: %s", json.dumps(payload, default=str))
 
 
-def _load_service_account_info(key_path: str) -> dict:
+def _resolve_service_account_raw() -> str:
+    """
+    Return the service account JSON as text, from either source.
+
+    Order of preference:
+      1. GOOGLE_SERVICE_ACCOUNT_JSON  -- inline, used on serverless hosts with
+         no writable filesystem (Vercel/Railway/Fly).
+      2. GOOGLE_SERVICE_ACCOUNT_JSON_PATH -- a file on disk, used in local dev
+         and on hosts that support mounted secret files.
+
+    Nothing here is ever logged; only field counts and key metadata are.
+    """
+    inline = (settings.google_service_account_json or "").strip()
+    if inline:
+        return inline
+
+    key_path = settings.google_service_account_json_path
+    if not key_path:
+        raise DriveSourceError(
+            "Neither GOOGLE_SERVICE_ACCOUNT_JSON nor GOOGLE_SERVICE_ACCOUNT_JSON_PATH "
+            "is set in the backend env. See README's 'Google service account setup' section."
+        )
+    if not os.path.exists(key_path):
+        raise DriveSourceError(f"Service account key file not found at: {key_path}")
+    with open(key_path, "r", encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+def _load_service_account_info(key_path: str, inline_raw: str | None = None) -> dict:
     """
     Loads a Google service-account JSON key file, tolerating the two ways a
     Render Secret File commonly mangles it:
@@ -97,8 +125,11 @@ def _load_service_account_info(key_path: str) -> dict:
     Only metadata (booleans/counts) may ever be logged from here -- never the
     private key or any credential value.
     """
-    with open(key_path, "r", encoding="utf-8") as fh:
-        raw = fh.read().strip()
+    if inline_raw is not None:
+        raw = inline_raw.strip()
+    else:
+        with open(key_path, "r", encoding="utf-8") as fh:
+            raw = fh.read().strip()
     try:
         probe_info = json.loads(raw)
         probe_info = probe_info if isinstance(probe_info, dict) else None
@@ -166,16 +197,15 @@ def extract_folder_id(folder_link_or_id: str) -> str:
 @lru_cache(maxsize=1)
 def _get_drive_service():
     key_path = settings.google_service_account_json_path
-    if not key_path:
-        raise DriveSourceError(
-            "GOOGLE_SERVICE_ACCOUNT_JSON_PATH is not set in the backend .env. "
-            "See README's 'Google service account setup' section."
-        )
-    if not os.path.exists(key_path):
-        raise DriveSourceError(f"Service account key file not found at: {key_path}")
-
     try:
-        info = _load_service_account_info(key_path)
+        raw = _resolve_service_account_raw()
+        # The diagnostics helper is file-oriented; skip it for the inline path
+        # so we never touch a filesystem that does not exist on this host.
+        if raw is not None and not (settings.google_service_account_json or "").strip():
+            if not key_path or not os.path.exists(key_path):
+                raise DriveSourceError(f"Service account key file not found at: {key_path}")
+            _log_load_diagnostics(key_path, raw, None, "resolved")
+        info = _load_service_account_info(key_path, inline_raw=raw)
         credentials = service_account.Credentials.from_service_account_info(info, scopes=DRIVE_SCOPES)
         logger.info("drive credentials constructed OK (no key material logged)")
         return build("drive", "v3", credentials=credentials, cache_discovery=False)

@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     oauth_state_cookie_name: str = "yt_oauth_state_binding"
     oauth_state_cookie_secure: bool = False
     google_service_account_json_path: str = ""
+    # Inline JSON alternative to the path above. Needed on serverless hosts
+    # (Vercel/Railway/Fly) that have no writable persistent filesystem to mount
+    # a key file onto. Takes precedence over the path when set.
+    google_service_account_json: str = ""
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     gemini_fallback_model: str = "gemini-flash-latest"
